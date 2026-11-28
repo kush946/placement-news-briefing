@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 .env
 preview_digest.html
+preview_digest.pdf
+preview_digest.txt
+Placement_Briefing_*.pdf

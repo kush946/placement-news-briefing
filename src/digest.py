@@ -27,10 +27,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Iterable
+
+from pdf_renderer import render_pdf_bytes
 
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -800,9 +803,41 @@ def render_html_email(
     quotes: list[MarketQuote],
     sections: dict[str, list[Article]],
     now_ist: datetime,
+    pdf_filename: str | None = None,
+    pdf_download_url: str | None = None,
 ) -> str:
     date_banner = now_ist.strftime("%A, %d %B %Y")
     total_stories = sum(len(v) for v in sections.values())
+
+    pdf_cta_html = ""
+    if pdf_download_url:
+        att_note = (
+            f" &middot; Also attached below (<code>{html.escape(pdf_filename)}</code>) for offline reading"
+            if pdf_filename
+            else ""
+        )
+        pdf_cta_html = f"""
+              <div style="margin-top:14px;">
+                <a href="{html.escape(pdf_download_url)}" target="_blank" rel="noopener noreferrer"
+                   style="display:inline-block;background-color:#ffffff;color:#0f172a;font-size:12px;font-weight:800;padding:8px 14px;border-radius:6px;text-decoration:none;letter-spacing:0.2px;">
+                  &#11015; Download Mobile PDF
+                </a>
+                <div style="font-size:11px;color:#93c5fd;margin-top:6px;">
+                  Formatted for 100% phone screen width (zero pinch-zoom){att_note}
+                </div>
+              </div>
+        """
+    elif pdf_filename:
+        pdf_cta_html = f"""
+              <div style="margin-top:12px;background-color:#1e293b;border:1px solid #334155;border-radius:6px;padding:8px 12px;display:inline-block;">
+                <span style="font-size:12px;font-weight:700;color:#f8fafc;">
+                  &#128196; Mobile PDF Attached: <code>{html.escape(pdf_filename)}</code>
+                </span>
+                <div style="font-size:11px;color:#93c5fd;margin-top:2px;">
+                  Tap the PDF card in Gmail on your phone to open/save in full mobile portrait view
+                </div>
+              </div>
+        """
 
     # 1. Market Snapshot Grid (3 columns per row for clean Gmail desktop & mobile rendering)
     quote_rows_html = ""
@@ -968,6 +1003,7 @@ def render_html_email(
               <div style="font-size:13px;color:#cbd5e1;margin-top:4px;">
                 {html.escape(config['newsletter_subtitle'])}
               </div>
+              {pdf_cta_html}
             </td>
           </tr>
 
@@ -1024,7 +1060,13 @@ def render_plain_text(
     return "\n".join(lines)
 
 
-def send_via_gmail(subject: str, html_body: str, text_body: str) -> None:
+def send_via_gmail(
+    subject: str,
+    html_body: str,
+    text_body: str,
+    pdf_bytes: bytes | None = None,
+    pdf_filename: str | None = None,
+) -> None:
     gmail_address = os.environ.get("GMAIL_ADDRESS", "").strip()
     gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
     recipient_raw = os.environ.get("RECIPIENT_EMAIL", "").strip() or gmail_address
@@ -1036,20 +1078,30 @@ def send_via_gmail(subject: str, html_body: str, text_body: str) -> None:
         )
 
     recipients = [r.strip() for r in recipient_raw.split(",") if r.strip()]
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"Placement Briefing <{gmail_address}>"
-    msg["To"] = ", ".join(recipients)
 
-    msg.attach(MIMEText(text_body, "plain", "utf-8"))
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    # Outer multipart/mixed holds both the inline HTML/text alternative body and the PDF attachment
+    outer = MIMEMultipart("mixed")
+    outer["Subject"] = subject
+    outer["From"] = f"Placement Briefing <{gmail_address}>"
+    outer["To"] = ", ".join(recipients)
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(text_body, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+    outer.attach(alt)
+
+    if pdf_bytes and pdf_filename:
+        pdf_part = MIMEApplication(pdf_bytes, _subtype="pdf")
+        pdf_part.add_header("Content-Disposition", "attachment", filename=pdf_filename)
+        outer.attach(pdf_part)
 
     ctx = ssl.create_default_context()
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=25) as server:
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=30) as server:
         server.login(gmail_address, gmail_app_password)
-        server.sendmail(gmail_address, recipients, msg.as_string())
+        server.sendmail(gmail_address, recipients, outer.as_string())
 
-    print(f"Sent email digest to {', '.join(recipients)}")
+    att_info = f" (with mobile PDF '{pdf_filename}')" if (pdf_bytes and pdf_filename) else ""
+    print(f"Sent email digest{att_info} to {', '.join(recipients)}")
 
 
 def main() -> int:
@@ -1057,14 +1109,36 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Path to config.json")
     parser.add_argument("--hours", type=int, default=None, help="Override lookback hours (default from config.json)")
     parser.add_argument("--preview", type=Path, default=ROOT_DIR / "preview_digest.html", help="Save HTML preview path")
-    parser.add_argument("--send", action="store_true", help="Send the digest email via Gmail SMTP")
+    parser.add_argument("--text-out", type=Path, default=None, help="Optional path to save plain-text body")
+    parser.add_argument("--pdf", type=Path, default=None, help="Save mobile-optimized PDF path")
+    parser.add_argument("--pdf-url", type=str, default=None, help="Direct 1-tap download URL for the mobile PDF button")
+    parser.add_argument("--send", action="store_true", help="Fetch, render, and send the digest email + PDF via Gmail SMTP")
+    parser.add_argument(
+        "--send-prepared",
+        action="store_true",
+        help="Send already-generated --preview HTML, --text-out, and --pdf files without re-fetching feeds",
+    )
     args = parser.parse_args()
+
+    now_ist = datetime.now(IST)
+    subject = f"Placement Briefing · {now_ist.strftime('%d %b')} — JPMC, Morgan Stanley, Nomura & Markets"
+
+    if args.send_prepared:
+        html_body = args.preview.read_text(encoding="utf-8")
+        text_body = (
+            args.text_out.read_text(encoding="utf-8")
+            if (args.text_out and args.text_out.exists())
+            else "Open the HTML view or attached Mobile PDF to read today's Placement Street Briefing."
+        )
+        pdf_bytes = args.pdf.read_bytes() if (args.pdf and args.pdf.exists()) else None
+        pdf_name = args.pdf.name if (args.pdf and args.pdf.exists()) else None
+        send_via_gmail(subject, html_body, text_body, pdf_bytes=pdf_bytes, pdf_filename=pdf_name)
+        return 0
 
     config = json.loads(args.config.read_text(encoding="utf-8"))
     if args.hours is not None:
         config["lookback_hours"] = args.hours
 
-    now_ist = datetime.now(IST)
     print(f"[{now_ist.strftime('%Y-%m-%d %H:%M:%S IST')}] Fetching market data and 19 RSS feeds...")
     t0 = time.perf_counter()
     quotes, sections = fetch_all_data(config, now_ist)
@@ -1079,7 +1153,26 @@ def main() -> int:
         print("Warning: 0 stories fetched; check internet connectivity.", file=sys.stderr)
         return 1
 
-    html_body = render_html_email(config, quotes, sections, now_ist)
+    pdf_path = args.pdf
+    if pdf_path is None and args.send:
+        pdf_path = ROOT_DIR / f"Placement_Briefing_{now_ist.strftime('%Y-%m-%d')}.pdf"
+    elif pdf_path is None:
+        pdf_path = ROOT_DIR / "preview_digest.pdf"
+
+    pdf_bytes = render_pdf_bytes(config, quotes, sections, SECTION_META, now_ist, format_pub_time)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(pdf_bytes)
+    print(f"Saved mobile-optimized PDF ({len(pdf_bytes):,} bytes) to {pdf_path}")
+
+    pdf_filename = pdf_path.name
+    html_body = render_html_email(
+        config,
+        quotes,
+        sections,
+        now_ist,
+        pdf_filename=pdf_filename,
+        pdf_download_url=args.pdf_url,
+    )
     text_body = render_plain_text(config, quotes, sections, now_ist)
 
     if args.preview:
@@ -1087,9 +1180,18 @@ def main() -> int:
         args.preview.write_text(html_body, encoding="utf-8")
         print(f"Saved HTML preview to {args.preview}")
 
+    if args.text_out:
+        args.text_out.parent.mkdir(parents=True, exist_ok=True)
+        args.text_out.write_text(text_body, encoding="utf-8")
+
     if args.send:
-        subject = f"Placement Briefing · {now_ist.strftime('%d %b')} — JPMC, Morgan Stanley, Nomura & Markets"
-        send_via_gmail(subject, html_body, text_body)
+        send_via_gmail(
+            subject,
+            html_body,
+            text_body,
+            pdf_bytes=pdf_bytes,
+            pdf_filename=pdf_filename,
+        )
 
     return 0
 

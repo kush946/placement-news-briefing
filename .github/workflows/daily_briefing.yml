@@ -4,7 +4,7 @@ on:
   schedule:
     # 00:20 UTC = 05:50 AM IST every day.
     # Scheduled 10 minutes before 6:00 AM IST to absorb GitHub Actions runner queue delay
-    # so the newsletter lands in your Gmail inbox right by 6:00 AM IST.
+    # so the newsletter + mobile PDF land in your Gmail inbox right by 6:00 AM IST.
     - cron: "20 0 * * *"
 
   # Allows 1-click manual test runs anytime from the GitHub "Actions" tab
@@ -17,7 +17,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   send-briefing:
@@ -32,21 +32,55 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Fetch news and send Gmail HTML digest
+      - name: Install PDF dependency
+        run: pip install -r requirements.txt
+
+      - name: Fetch news and build HTML + Mobile PDF
+        run: |
+          HOURS="${{ inputs.lookback_hours || '30' }}"
+          PDF_NAME="Placement_Briefing_$(TZ=Asia/Kolkata date +%Y-%m-%d).pdf"
+          echo "PDF_NAME=$PDF_NAME" >> "$GITHUB_ENV"
+          PDF_URL="https://raw.githubusercontent.com/${{ github.repository }}/pdf-latest/$PDF_NAME"
+          python src/digest.py \
+            --hours "$HOURS" \
+            --preview preview_digest.html \
+            --text-out preview_digest.txt \
+            --pdf "$PDF_NAME" \
+            --pdf-url "$PDF_URL"
+
+      - name: Publish direct 1-tap Mobile PDF link (orphan branch, zero history bloat)
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cp "$PDF_NAME" "$TMP_DIR/$PDF_NAME"
+          cd "$TMP_DIR"
+          git init -b pdf-latest
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$PDF_NAME"
+          git commit -m "Daily mobile PDF ($PDF_NAME)"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" pdf-latest
+
+      - name: Send Gmail digest (HTML + 1-tap PDF link + attached Mobile PDF)
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
         run: |
-          HOURS="${{ inputs.lookback_hours || '30' }}"
-          python src/digest.py --hours "$HOURS" --preview preview_digest.html --send
+          python src/digest.py \
+            --send-prepared \
+            --preview preview_digest.html \
+            --text-out preview_digest.txt \
+            --pdf "$PDF_NAME"
 
-      - name: Archive HTML newsletter preview (7 days)
+      - name: Archive HTML & PDF newsletter (7 days)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: placement-briefing-${{ github.run_number }}
-          path: preview_digest.html
+          path: |
+            preview_digest.html
+            *.pdf
           if-no-files-found: ignore
           retention-days: 7
