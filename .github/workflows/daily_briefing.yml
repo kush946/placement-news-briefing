@@ -1,0 +1,52 @@
+name: Daily 6 AM Placement News Briefing
+
+on:
+  schedule:
+    # 00:20 UTC = 05:50 AM IST every day.
+    # Scheduled 10 minutes before 6:00 AM IST to absorb GitHub Actions runner queue delay
+    # so the newsletter lands in your Gmail inbox right by 6:00 AM IST.
+    - cron: "20 0 * * *"
+
+  # Allows 1-click manual test runs anytime from the GitHub "Actions" tab
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: "Hours of previous news to include (default: 30)"
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  send-briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch news and send Gmail HTML digest
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: |
+          HOURS="${{ inputs.lookback_hours || '30' }}"
+          python src/digest.py --hours "$HOURS" --preview preview_digest.html --send
+
+      - name: Archive HTML newsletter preview (7 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: placement-briefing-${{ github.run_number }}
+          path: preview_digest.html
+          if-no-files-found: ignore
+          retention-days: 7

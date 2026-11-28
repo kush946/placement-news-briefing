@@ -1,0 +1,67 @@
+{
+  "newsletter_title": "Placement Street Briefing",
+  "newsletter_subtitle": "Daily 6:00 AM IST Digest · JPMC · Morgan Stanley · Nomura · Markets & FinTech",
+  "lookback_hours": 30,
+  "company_fallback_hours": 72,
+  "max_items_per_section": {
+    "company_watch": 10,
+    "global_macro": 6,
+    "ib_deals": 6,
+    "india_markets": 6,
+    "fintech_tech": 6
+  },
+  "target_banks": [
+    {
+      "id": "jpmc",
+      "label": "JPMORGAN",
+      "badge_bg": "#dbeafe",
+      "badge_fg": "#1e40af",
+      "max_slots": 3,
+      "keywords": ["jpmorgan", "jp morgan", "j.p. morgan", "jpmc", "jamie dimon"]
+    },
+    {
+      "id": "ms",
+      "label": "MORGAN STANLEY",
+      "badge_bg": "#e0e7ff",
+      "badge_fg": "#3730a3",
+      "max_slots": 3,
+      "keywords": ["morgan stanley", "ted pick"]
+    },
+    {
+      "id": "nomura",
+      "label": "NOMURA",
+      "badge_bg": "#fee2e2",
+      "badge_fg": "#991b1b",
+      "max_slots": 3,
+      "keywords": ["nomura", "kentaro okuda"]
+    },
+    {
+      "id": "peers",
+      "label": "PEER BANK",
+      "badge_bg": "#f1f5f9",
+      "badge_fg": "#334155",
+      "max_slots": 2,
+      "keywords": [
+        "goldman sachs",
+        "citigroup",
+        "bank of america",
+        "barclays",
+        "ubs",
+        "deutsche bank",
+        "blackrock",
+        "hsbc"
+      ]
+    }
+  ],
+  "market_tickers": [
+    {"symbol": "^NSEI", "label": "Nifty 50", "kind": "index"},
+    {"symbol": "^BSESN", "label": "Sensex", "kind": "index"},
+    {"symbol": "^GSPC", "label": "S&P 500", "kind": "index"},
+    {"symbol": "^IXIC", "label": "Nasdaq", "kind": "index"},
+    {"symbol": "^N225", "label": "Nikkei 225", "kind": "index"},
+    {"symbol": "^TNX", "label": "US 10Y Yield", "kind": "yield"},
+    {"symbol": "INR=X", "label": "USD / INR", "kind": "fx_inr"},
+    {"symbol": "BZ=F", "label": "Brent Crude", "kind": "usd"},
+    {"symbol": "GC=F", "label": "Gold", "kind": "usd"}
+  ]
+}
