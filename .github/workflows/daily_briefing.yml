@@ -2,10 +2,14 @@ name: Daily 6 AM Placement News Briefing
 
 on:
   schedule:
-    # 00:20 UTC = 05:50 AM IST every day.
-    # Scheduled 10 minutes before 6:00 AM IST to absorb GitHub Actions runner queue delay
-    # so the newsletter + mobile PDF land in your Gmail inbox right by 6:00 AM IST.
-    - cron: "20 0 * * *"
+    # Staggered off-peak cron slots so GitHub's midnight-UTC (00:xx UTC) load shedding
+    # can never drop a morning delivery. An atomic sent-marker on `pdf-latest` ensures
+    # ONLY ONE email is ever sent per day (backup slots exit in ~2s once delivered).
+    - cron: "13 0 * * *"  # 05:43 AM IST (Primary — lands in inbox before 6:00 AM IST)
+    - cron: "27 0 * * *"  # 05:57 AM IST (Backup 1)
+    - cron: "43 0 * * *"  # 06:13 AM IST (Backup 2)
+    - cron: "58 0 * * *"  # 06:28 AM IST (Backup 3)
+    - cron: "23 1 * * *"  # 06:53 AM IST (Backup 4 — outside 00:xx UTC peak window)
 
   # Allows 1-click manual test runs anytime from the GitHub "Actions" tab
   workflow_dispatch:
@@ -15,6 +19,10 @@ on:
         required: false
         default: "30"
         type: string
+
+concurrency:
+  group: daily-placement-briefing
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -28,21 +36,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check if today's scheduled briefing was already delivered
+        id: check_sent
+        run: |
+          TODAY_IST="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
+          echo "TODAY_IST=$TODAY_IST" >> "$GITHUB_ENV"
+          echo "PDF_NAME=Placement_Briefing_${TODAY_IST}.pdf" >> "$GITHUB_ENV"
+          echo "SENT_MARKER=sent_${TODAY_IST}.ok" >> "$GITHUB_ENV"
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            if git fetch --depth=1 origin pdf-latest 2>/dev/null; then
+              if git ls-tree --name-only FETCH_HEAD | grep -qx "sent_${TODAY_IST}.ok"; then
+                echo "Briefing for ${TODAY_IST} already delivered; skipping backup cron slot."
+                echo "already_sent=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+          echo "already_sent=false" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python 3.12
+        if: steps.check_sent.outputs.already_sent != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install PDF dependency
+        if: steps.check_sent.outputs.already_sent != 'true'
         run: pip install -r requirements.txt
 
       - name: Fetch news and build HTML + Mobile PDF
+        if: steps.check_sent.outputs.already_sent != 'true'
         run: |
           HOURS="${{ inputs.lookback_hours || '30' }}"
-          PDF_NAME="Placement_Briefing_$(TZ=Asia/Kolkata date +%Y-%m-%d).pdf"
-          echo "PDF_NAME=$PDF_NAME" >> "$GITHUB_ENV"
-          PDF_URL="https://raw.githubusercontent.com/${{ github.repository }}/pdf-latest/$PDF_NAME"
+          PDF_URL="https://raw.githubusercontent.com/${{ github.repository }}/pdf-latest/${PDF_NAME}"
           python src/digest.py \
             --hours "$HOURS" \
             --preview preview_digest.html \
@@ -50,7 +78,8 @@ jobs:
             --pdf "$PDF_NAME" \
             --pdf-url "$PDF_URL"
 
-      - name: Publish direct 1-tap Mobile PDF link (orphan branch, zero history bloat)
+      - name: Publish direct 1-tap Mobile PDF link
+        if: steps.check_sent.outputs.already_sent != 'true'
         run: |
           TMP_DIR=$(mktemp -d)
           cp "$PDF_NAME" "$TMP_DIR/$PDF_NAME"
@@ -59,10 +88,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$PDF_NAME"
-          git commit -m "Daily mobile PDF ($PDF_NAME)"
+          git commit -m "Publish mobile PDF ($PDF_NAME)"
           git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" pdf-latest
 
       - name: Send Gmail digest (HTML + 1-tap PDF link + attached Mobile PDF)
+        if: steps.check_sent.outputs.already_sent != 'true'
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
@@ -74,8 +104,22 @@ jobs:
             --text-out preview_digest.txt \
             --pdf "$PDF_NAME"
 
+      - name: Record daily sent marker (prevents duplicate backup sends)
+        if: steps.check_sent.outputs.already_sent != 'true'
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cp "$PDF_NAME" "$TMP_DIR/$PDF_NAME"
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > "$TMP_DIR/$SENT_MARKER"
+          cd "$TMP_DIR"
+          git init -b pdf-latest
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$PDF_NAME" "$SENT_MARKER"
+          git commit -m "Mark briefing delivered ($TODAY_IST)"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" pdf-latest
+
       - name: Archive HTML & PDF newsletter (7 days)
-        if: always()
+        if: steps.check_sent.outputs.already_sent != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: placement-briefing-${{ github.run_number }}
