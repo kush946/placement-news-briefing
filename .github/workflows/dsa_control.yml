@@ -1,0 +1,82 @@
+name: DSA 60-Day Roadmap Control
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Action to perform"
+        required: true
+        default: "advance_next_day"
+        type: choice
+        options:
+          - advance_next_day
+          - resend_current_day
+          - jump_to_specific_day
+      target_day:
+        description: "Day number (1..60) — used only when mode is 'jump_to_specific_day'"
+        required: false
+        default: "1"
+        type: string
+
+concurrency:
+  group: daily-placement-briefing
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  control-dsa-day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compute target day & send email
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: |
+          TODAY_IST="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
+          LAST_DAY=0
+          if git fetch --depth=1 origin dsa-state 2>/dev/null; then
+            git show FETCH_HEAD:state.json > dsa_state.json 2>/dev/null || true
+            if [ -f dsa_state.json ]; then
+              LAST_DAY="$(python -c "import json; d=json.load(open('dsa_state.json')); print(int(d.get('current_day', 0)))")"
+            fi
+          fi
+
+          MODE="${{ inputs.mode }}"
+          if [ "$MODE" = "jump_to_specific_day" ]; then
+            DAY="${{ inputs.target_day || '1' }}"
+          elif [ "$MODE" = "resend_current_day" ]; then
+            DAY=$(( LAST_DAY > 0 ? LAST_DAY : 1 ))
+          else
+            DAY=$(( LAST_DAY + 1 ))
+          fi
+
+          python src/dsa_digest.py --day "$DAY" --preview preview_dsa.html --send
+
+          TMP_DIR=$(mktemp -d)
+          cat <<EOF > "$TMP_DIR/state.json"
+          {
+            "current_day": ${DAY},
+            "last_sent_date_ist": "${TODAY_IST}",
+            "updated_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cd "$TMP_DIR"
+          git init -b dsa-state
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -m "DSA Roadmap manual ${MODE} -> Day ${DAY}/60 (${TODAY_IST})"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" dsa-state

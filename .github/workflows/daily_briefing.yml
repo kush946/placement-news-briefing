@@ -2,16 +2,16 @@ name: Daily 6 AM Placement News Briefing
 
 on:
   schedule:
-    # Staggered off-peak cron slots so GitHub's midnight-UTC (00:xx UTC) load shedding
-    # can never drop a morning delivery. An atomic sent-marker on `pdf-latest` ensures
-    # ONLY ONE email is ever sent per day (backup slots exit in ~2s once delivered).
-    - cron: "13 0 * * *"  # 05:43 AM IST (Primary — lands in inbox before 6:00 AM IST)
+    # Staggered off-peak cron slots alongside the 5:45 AM IST Google Apps Script trigger.
+    # Atomic sent-markers on `pdf-latest` (for News) and `dsa-state` (for DSA Roadmap)
+    # ensure EXACTLY ONE News email and ONE DSA email are delivered each morning.
+    - cron: "13 0 * * *"  # 05:43 AM IST (Primary)
     - cron: "27 0 * * *"  # 05:57 AM IST (Backup 1)
     - cron: "43 0 * * *"  # 06:13 AM IST (Backup 2)
     - cron: "58 0 * * *"  # 06:28 AM IST (Backup 3)
     - cron: "23 1 * * *"  # 06:53 AM IST (Backup 4 — outside 00:xx UTC peak window)
 
-  # Allows 1-click manual test runs (and Google Apps Script dispatches)
+  # Triggered every morning at ~5:45 AM IST by Google Apps Script (and manual 1-click runs)
   workflow_dispatch:
     inputs:
       lookback_hours:
@@ -20,7 +20,7 @@ on:
         default: "30"
         type: string
       force_resend:
-        description: "Send again even if today's briefing was already delivered"
+        description: "Send again even if today's briefings were already delivered"
         required: false
         default: "false"
         type: string
@@ -34,6 +34,7 @@ permissions:
 
 jobs:
   send-briefing:
+    name: Daily Financial & Bank News
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -41,7 +42,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check if today's scheduled briefing was already delivered
+      - name: Check if today's news briefing was already delivered
         id: check_sent
         run: |
           TODAY_IST="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
@@ -52,7 +53,7 @@ jobs:
           if [ "${{ inputs.force_resend || 'false' }}" != "true" ]; then
             if git fetch --depth=1 origin pdf-latest 2>/dev/null; then
               if git ls-tree --name-only FETCH_HEAD | grep -qx "sent_${TODAY_IST}.ok"; then
-                echo "Briefing for ${TODAY_IST} already delivered; skipping duplicate send."
+                echo "News briefing for ${TODAY_IST} already delivered; skipping duplicate send."
                 echo "already_sent=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -109,7 +110,7 @@ jobs:
             --text-out preview_digest.txt \
             --pdf "$PDF_NAME"
 
-      - name: Record daily sent marker (prevents duplicate backup sends)
+      - name: Record daily sent marker
         if: steps.check_sent.outputs.already_sent != 'true'
         run: |
           TMP_DIR=$(mktemp -d)
@@ -133,3 +134,78 @@ jobs:
             *.pdf
           if-no-files-found: ignore
           retention-days: 7
+
+  send-dsa-roadmap:
+    name: Daily 60-Day C++ DSA Practice
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine today's DSA Roadmap Day (1..60)
+        id: dsa_state
+        run: |
+          TODAY_IST="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
+          echo "TODAY_IST=$TODAY_IST" >> "$GITHUB_ENV"
+          LAST_DAY=0
+          LAST_DATE=""
+
+          if git fetch --depth=1 origin dsa-state 2>/dev/null; then
+            git show FETCH_HEAD:state.json > dsa_state.json 2>/dev/null || true
+            if [ -f dsa_state.json ]; then
+              LAST_DAY="$(python3 -c "import json; d=json.load(open('dsa_state.json')); print(int(d.get('current_day', 0)))")"
+              LAST_DATE="$(python3 -c "import json; d=json.load(open('dsa_state.json')); print(d.get('last_sent_date_ist', ''))")"
+            fi
+          fi
+
+          if [ "$LAST_DATE" = "$TODAY_IST" ] && [ "${{ inputs.force_resend || 'false' }}" != "true" ]; then
+            echo "DSA Day ${LAST_DAY} already delivered on ${TODAY_IST}; skipping duplicate send."
+            echo "already_sent=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$LAST_DATE" = "$TODAY_IST" ] && [ "$LAST_DAY" -ge 1 ]; then
+            NEXT_DAY="$LAST_DAY"
+          else
+            NEXT_DAY=$((LAST_DAY + 1))
+          fi
+
+          echo "DSA_DAY=$NEXT_DAY" >> "$GITHUB_ENV"
+          echo "already_sent=false" >> "$GITHUB_OUTPUT"
+          echo "Scheduled to send DSA Roadmap Day ${NEXT_DAY}/60 for ${TODAY_IST}."
+
+      - name: Set up Python 3.12
+        if: steps.dsa_state.outputs.already_sent != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Render and send today's C++ DSA Roadmap email
+        if: steps.dsa_state.outputs.already_sent != 'true'
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: |
+          python src/dsa_digest.py --day "$DSA_DAY" --preview preview_dsa.html --send
+
+      - name: Save updated DSA Roadmap progress to `dsa-state` branch
+        if: steps.dsa_state.outputs.already_sent != 'true'
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cat <<EOF > "$TMP_DIR/state.json"
+          {
+            "current_day": ${DSA_DAY},
+            "last_sent_date_ist": "${TODAY_IST}",
+            "updated_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cd "$TMP_DIR"
+          git init -b dsa-state
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -m "DSA Roadmap Day ${DSA_DAY}/60 delivered (${TODAY_IST})"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" dsa-state
